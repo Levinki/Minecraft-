@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <title>Minecraft Ultimate Admin Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Courier New', monospace; background: #000; }
+        #ui {
+            position: absolute; top: 15px; left: 15px;
+            color: white; background: rgba(0,0,0,0.8); padding: 15px;
+            border: 2px solid #555; pointer-events: none; z-index: 10;
+        }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            color: white; transform: translate(-50%, -50%); font-size: 24px; z-index: 5;
+        }
+        #hotbar {
+            position: absolute; bottom: 20px; left: 50%;
+            transform: translateX(-50%); display: flex; background: #333; padding: 5px; border: 3px solid #000;
+        }
+        .slot { width: 50px; height: 50px; border: 2px solid #555; margin: 2px; display: flex; align-items: center; justify-content: center; font-size: 8px; color: #fff; text-align: center; }
+        .active { border-color: gold; background: rgba(255,255,255,0.2); }
+        .menu { display:none; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(20,20,20,0.95); color:white; padding:20px; border:4px solid #555; z-index:100; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <b style="color: #ff4444;">HP: <span id="hp">20</span></b> | <b>XP: <span id="xp">0</span></b><br>
+    <b style="color: cyan;">Mode: <span id="mode">Survival</span></b><br>
+    <b>Dim: <span id="dim">Oberwelt</span></b><br>
+    <div id="coords">X: 0 Y: 0 Z: 0</div>
+    <hr>
+    <small>F12: Admin-Self | K/L: Admin-All | C: Crafting | P: Save</small>
+</div>
+
+<div id="crosshair">+</div>
+
+<div id="hotbar">
+    <div class="slot active" id="s1">Schwert</div>
+    <div class="slot" id="s2">Spitzh.</div>
+    <div class="slot" id="s3">Erde</div>
+    <div class="slot" id="s4">Stein</div>
+    <div class="slot" id="s5">Obsidian</div>
+    <div class="slot" id="s6">Wasser</div>
+    <div class="slot" id="s7">Redstone</div>
+    <div class="slot" id="s8">Piston</div>
+    <div class="slot" id="s9">Clock</div>
+</div>
+
+<div id="crafting-menu" class="menu">
+    <h2>Werkbank</h2>
+    <p>Eisen + Holz = Eisenschwert <button onclick="craft('iron_sword')">Craft</button></p>
+    <p>3x Eisen = Hopper <button onclick="craft('hopper')">Craft</button></p>
+    <button onclick="toggleMenu('crafting-menu', false)">Schließen</button>
+</div>
+
+<script type="module">
+    import * as THREE from 'https://cdn.skypack.dev/three@0.136.0';
+    import { PointerLockControls } from 'https://cdn.skypack.dev/three@0.136.0/examples/jsm/controls/PointerLockControls.js';
+
+    // --- SETUP ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87CEEB);
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new PointerLockControls(camera, document.body);
+    document.body.addEventListener('click', () => { if(!menuOpen) controls.lock(); });
+
+    // --- GAME DATA ---
+    let blocks = [], mobs = [], inventory = { iron: 10, wood: 10, coal: 10, trident: 0 };
+    let currentDim = "overworld", isAdmin = true, menuOpen = false;
+    let lastTick = Date.now(), tickRate = 500;
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+
+    // --- MOB KLASSEN ---
+    class Mob extends THREE.Group {
+        constructor(x, y, z, type) {
+            super();
+            this.type = type;
+            let color = (type === 'zombie') ? 0x2E8B57 : (type === 'drowned' ? 0x40E0D0 : (type === 'dragon' ? 0x111111 : 0xFFFFFF));
+            let geo = type === 'dragon' ? new THREE.BoxGeometry(4, 1, 6) : new THREE.BoxGeometry(0.6, 1.2, 0.4);
+            const body = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({color: color}));
+            this.add(body);
+            this.position.set(x, y, z);
+            this.userData = { type: type, hp: type === 'dragon' ? 200 : 20, hasTrident: Math.random() > 0.7 };
+            scene.add(this);
+            mobs.push(this);
+        }
+        update() {
+            if (this.type === 'zombie' || this.type === 'drowned') {
+                let dist = this.position.distanceTo(camera.position);
+                if (dist < 12 && dist > 1.5) {
+                    let dir = new THREE.Vector3().subVectors(camera.position, this.position).normalize();
+                    this.position.x += dir.x * 0.05;
+                    this.position.z += dir.z * 0.05;
+                    this.lookAt(camera.position.x, this.position.y, camera.position.z);
+                }
+            }
+            if (this.type === 'dragon') {
+                this.position.x = Math.sin(Date.now() * 0.001) * 15;
+                this.position.z = Math.cos(Date.now() * 0.001) * 15;
+            }
+        }
+    }
+
+    // --- WORLD GENERATION ---
+    function createBlock(x, y, z, color, type) {
+        const b = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({color: color}));
+        b.position.set(Math.round(x), Math.round(y), Math.round(z));
+        b.userData = { type: type, powered: false, extended: false };
+        scene.add(b);
+        blocks.push(b);
+        return b;
+    }
+
+    function initWorld() {
+        for(let x=-20; x<20; x++) {
+            for(let z=-20; z<20; z++) {
+                createBlock(x, 0, z, 0x2E7D32, 'grass'); // Boden
+                if(Math.sin(x*0.3) + Math.sin(z*0.3) < -1.2) { // Höhlen
+                    for(let y=-1; y>-4; y--) createBlock(x, y, z, 0x555555, 'stone');
+                }
+            }
+        }
+        // Dorf-Haus
+        for(let y=1; y<4; y++) createBlock(5, y, 5, 0x5D4037, 'wood');
+        new Mob(10, 1, 10, 'zombie');
+        scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1));
+        camera.position.set(0, 5, 10);
+    }
+
+    // --- SYSTEMS ---
+    function updateLogic() {
+        const now = Date.now();
+        if (now - lastTick > tickRate) {
+            lastTick = now;
+            blocks.forEach(b => {
+                if(b.userData.type === 'redstone_clock') {
+                    b.userData.state = !b.userData.state;
+                    b.material.color.setHex(b.userData.state ? 0xff0000 : 0x550000);
+                }
+                // Drowned Spawn für Dreizack-Farm
+                if(b.userData.type === 'water' && Math.random() > 0.9) new Mob(b.position.x, b.position.y, b.position.z, 'drowned');
+            });
+        }
+    }
+
+    // --- SAVE / LOAD ---
+    window.saveGame = () => {
+        const data = {
+            blocks: blocks.map(b => ({x: b.position.x, y: b.position.y, z: b.position.z, t: b.userData.type, c: b.material.color.getHex()})),
+            pos: {x: camera.position.x, y: camera.position.y, z: camera.position.z},
+            inv: inventory
+        };
+        localStorage.setItem('mc_save', JSON.stringify(data));
+        alert("Gespeichert!");
+    }
+
+    window.loadGame = () => {
+        const saved = localStorage.getItem('mc_save');
+        if(!saved) return;
+        const data = JSON.parse(saved);
+        blocks.forEach(b => scene.remove(b));
+        blocks = [];
+        data.blocks.forEach(b => createBlock(b.x, b.y, b.z, b.c, b.t));
+        camera.position.set(data.pos.x, data.pos.y, data.pos.z);
+        inventory = data.inv;
+    }
+
+    // --- ADMIN & CONTROLS ---
+    window.addEventListener('keydown', (e) => {
+        const k = e.key.toLowerCase();
+        if(k === 'f12' && isAdmin) {
+            let m = document.getElementById('mode');
+            m.innerText = m.innerText === "Survival" ? "Creative" : "Survival";
+        }
+        if(k === 'k' && isAdmin) { document.getElementById('mode').innerText = "Creative (ALL)"; alert("Alle Creative!"); }
+        if(k === 'l' && isAdmin) { document.getElementById('mode').innerText = "Survival (ALL)"; alert("Alle Survival!"); }
+        if(k === 'c') toggleMenu('crafting-menu', !menuOpen);
+        if(k === 'p') saveGame();
+        if(k === 'v') { // Dimension Wechsel
+            currentDim = currentDim === "overworld" ? "end" : "overworld";
+            scene.background = new THREE.Color(currentDim === "end" ? 0x110011 : 0x87CEEB);
+            if(currentDim === "end") new Mob(0, 15, 0, 'dragon');
+            document.getElementById('dim').innerText = currentDim;
+        }
+        if(e.key >= 1 && e.key <= 9) {
+            document.querySelectorAll('.slot').forEach(s => s.classList.remove('active'));
+            document.getElementById('s'+e.key).classList.add('active');
+        }
+    });
+
+    window.toggleMenu = (id, show) => {
+        document.getElementById(id).style.display = show ? 'block' : 'none';
+        menuOpen = show;
+        if(show) controls.unlock(); else controls.lock();
+    }
+
+    window.craft = (item) => { alert(item + " gecraftet!"); }
+
+    // --- LOOP ---
+    const keys = {};
+    window.addEventListener('keydown', (e) => keys[e.code] = true);
+    window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+    function animate() {
+        requestAnimationFrame(animate);
+        if (controls.isLocked) {
+            const s = 0.15;
+            if (keys['KeyW']) controls.moveForward(s);
+            if (keys['KeyS']) controls.moveForward(-s);
+            if (keys['KeyA']) controls.moveRight(-s);
+            if (keys['KeyD']) controls.moveRight(s);
+            if (keys['Space']) camera.position.y += 0.1;
+            if (keys['ShiftLeft']) camera.position.y -= 0.1;
+
+            mobs.forEach(m => m.update());
+            updateLogic();
+            document.getElementById('coords').innerText = `X: ${Math.round(camera.position.x)} Y: ${Math.round(camera.position.y)} Z: ${Math.round(camera.position.z)}`;
+        }
+        renderer.render(scene, camera);
+    }
+
+    initWorld();
+    loadGame();
+    animate();
+    window.oncontextmenu = () => false;
+</script>
+</body>
+</html>
